@@ -46,6 +46,28 @@ test("brand: the eight brand URLs and the manifest answer 200 with the right con
   } finally { await app.close(); }
 });
 
+test("site root: a browser (Accept: text/html) gets the home page; every other request keeps the JSON index", async () => {
+  const app = createApp({ sim: false, makeChain: async () => new MockChain(), ledgerPath: null, cfg: { tiles: 2 } });
+  const port = await app.listen(0); const base = `http://127.0.0.1:${port}`;
+  try {
+    const page = await fetch(`${base}/`, { headers: { accept: "text/html,application/xhtml+xml,*/*;q=0.8" }, redirect: "manual" });
+    assert.equal(page.status, 200, "served, not redirected"); assert.ok(page.headers.get("content-type")!.startsWith("text/html"));
+    const html = await page.text();
+    assert.ok(html.includes("<title>") && html.includes('href="/play"') && html.includes('fetch("/api/v1/rooms"'), "the home page");
+    const index = { name: "WordTrap", api: "see /api/v1/spec", spec: "/api/v1/spec", health: "/healthz", watch: "/watch/{runId}" };
+    for (const headers of [{}, { accept: "application/json" }, { accept: "*/*" }] as Record<string, string>[]) {
+      const r = await fetch(`${base}/`, { headers }); assert.equal(r.status, 200); assert.ok(r.headers.get("content-type")!.startsWith("application/json"));
+      assert.deepEqual(await r.json(), index, JSON.stringify(headers));
+    }
+    const post = await fetch(`${base}/`, { method: "POST", headers: { accept: "text/html" } }); assert.deepEqual(await post.json(), index, "only GET gets the page");
+    // the live strip reads the fields GET /api/v1/rooms really returns
+    await fetch(`${base}/api/v1/runs`, { method: "POST", body: JSON.stringify({ callsign: "Oly" }) });
+    const room = (await fetch(`${base}/api/v1/rooms`).then((r) => r.json()))[0];
+    assert.equal(room.state, "playing"); assert.equal(room.byte, "Oly"); assert.equal(typeof room.turn, "number"); assert.equal(room.code, room.runId);
+    assert.ok(html.includes('r.state === "playing"') && html.includes("room.byte ||") && html.includes("var code = room.code;") && !/room\.callsign|d\.rooms|room\.byteName/.test(html), "the strip uses state, byte, turn and code");
+  } finally { await app.close(); }
+});
+
 test("brand: every page we serve links the favicon set, the manifest and the theme colour, and shows the wordmark image", () => {
   const pages = ["../../watch/index.html", "../../watch/play.html", "../../stake/index.html", "../../stake/side.html"];
   for (const rel of pages) {

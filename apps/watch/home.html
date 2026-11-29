@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WordTrap: Byte plays. You plant the mines.</title>
+<meta name="description" content="An AI streamer plays a word-survival game live. Stake USDC on the words you think it will say, or back it to dodge the traps. On Solana devnet.">
+<meta property="og:title" content="WordTrap">
+<meta property="og:description" content="Byte plays. You plant the mines.">
+<meta property="og:image" content="/icon-512.png">
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon-light-32.png" media="(prefers-color-scheme: light)">
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon-dark-32.png" media="(prefers-color-scheme: dark)">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<meta name="theme-color" content="#FFD60A">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Alfa+Slab+One&family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@600;800&display=swap" rel="stylesheet">
+<script>
+  // Theme: ?theme=dark|light wins, then the saved choice, then the system setting.
+  (function () {
+    var t = null;
+    try { t = new URLSearchParams(location.search).get("theme"); } catch (e) {}
+    if (t !== "dark" && t !== "light") { try { t = localStorage.getItem("wt-theme"); } catch (e) {} }
+    if (t !== "dark" && t !== "light") {
+      t = window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    }
+    document.documentElement.dataset.theme = t;
+  })();
+</script>
+<style>
+  :root {
+    --board: #FFFDF7; --text: #14121A; --soft: #4A4658; --sheet: #FFFFFF;
+    --line: #14121A; --hard: #14121A; --red: #FF2E4C; --red-text: #D4183A;
+    --yellow: #FFD60A; --blue: #2D5BFF; --blue-text: #2D5BFF; --ink: #14121A;
+    --dot: rgba(20, 18, 26, .09);
+    --display: "Barlow Condensed", "Arial Narrow", Arial, sans-serif;
+    --body: "Barlow", Arial, Helvetica, sans-serif;
+    --slab: "Alfa Slab One", Georgia, serif;
+  }
+  [data-theme="dark"] {
+    --board: #14121A; --text: #FFFDF7; --soft: #B9B4CC; --sheet: #1F1C2B;
+    --line: #FFFDF7; --hard: #2D5BFF; --red-text: #FF5C74; --blue-text: #8FA9FF;
+    --dot: rgba(255, 253, 247, .07);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    background: var(--board); color: var(--text); font: 18px/1.5 var(--body);
+    background-image: radial-gradient(var(--dot) 1.3px, transparent 1.7px); background-size: 11px 11px;
+  }
+  a { color: inherit; }
+  a:focus-visible, button:focus-visible { outline: 4px solid var(--blue); outline-offset: 3px; }
+  .wrap { width: min(1180px, 100% - 40px); margin-inline: auto; }
+
+  header { border-bottom: 3px solid var(--line); background: var(--board); }
+  header .wrap { display: flex; align-items: center; gap: 22px; padding: 12px 0; }
+  header img { height: 34px; display: block; }
+  .lt { display: block; } .dk { display: none; }
+  [data-theme="dark"] .lt { display: none; } [data-theme="dark"] .dk { display: block; }
+  nav { margin-left: auto; display: flex; align-items: center; gap: 20px; font-weight: 600; }
+  nav a { text-decoration: none; }
+  nav a:hover { text-decoration: underline; text-decoration-thickness: 3px; }
+  #theme {
+    width: 40px; height: 40px; border: 3px solid var(--line); background: var(--sheet); color: var(--text);
+    font: 600 18px var(--body); cursor: pointer;
+  }
+
+  .btn {
+    display: inline-block; font: 600 20px var(--body); padding: 13px 26px; text-decoration: none;
+    border: 3px solid var(--ink); box-shadow: 6px 6px 0 var(--hard); transition: transform .08s, box-shadow .08s;
+  }
+  [data-theme="dark"] .btn { box-shadow: 6px 6px 0 #FFFDF7; }
+  .btn:hover { transform: translate(-2px, -2px); box-shadow: 8px 8px 0 var(--hard); }
+  [data-theme="dark"] .btn:hover { box-shadow: 8px 8px 0 #FFFDF7; }
+  .btn:active { transform: translate(4px, 4px); box-shadow: 2px 2px 0 var(--hard); }
+  .red { background: var(--red); color: #fff; }
+  .plain { background: var(--sheet); color: var(--text); border-color: var(--line); }
+
+  /* Hero */
+  .hero { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, .95fr); gap: 40px; align-items: center; padding: 56px 0 64px; }
+  h1 { font: 800 clamp(56px, 8.4vw, 124px)/.88 var(--display); margin: 0 0 26px; letter-spacing: -1px; }
+  h1 span { display: block; }
+  h1 .y { display: inline-block; background: var(--yellow); color: var(--ink); border: 4px solid var(--ink); box-shadow: 8px 8px 0 var(--hard); padding: 2px 18px 10px; transform: rotate(-1.5deg); margin-top: 12px; }
+  .lead { font-size: 22px; max-width: 30em; margin: 0 0 30px; color: var(--soft); }
+  .lead b { color: var(--text); font-weight: 600; }
+  .cta { display: flex; gap: 18px; flex-wrap: wrap; }
+
+  .scene { position: relative; height: 430px; }
+  .burst { position: absolute; inset: 0 0 0 6%; background: var(--yellow);
+    clip-path: polygon(50% 0,58% 30%,79% 9%,70% 37%,100% 30%,75% 50%,100% 70%,70% 63%,79% 91%,58% 70%,50% 100%,42% 70%,21% 91%,30% 63%,0 70%,25% 50%,0 30%,30% 37%,21% 9%,42% 30%); }
+  .card { position: absolute; background: #fff; color: #14121A; border: 4px solid #14121A; box-shadow: 7px 7px 0 #14121A; font: 800 44px/1 var(--display); padding: 12px 22px; }
+  .c1 { left: 4%; top: 12%; transform: rotate(-7deg); }
+  .c2 { right: 2%; top: 6%; transform: rotate(5deg); background: #2D5BFF; color: #fff; }
+  .c3 { left: 6%; bottom: 3%; transform: rotate(4deg); }
+  .c4 { right: 3%; bottom: 0; transform: rotate(-4deg); }
+  .boom { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%) rotate(-7deg); background: #FF2E4C; color: #fff;
+    border: 6px solid #14121A; box-shadow: 12px 12px 0 #14121A; padding: 4px 30px 14px; font: 400 clamp(60px, 7.4vw, 104px)/1 var(--slab); white-space: nowrap; }
+  .pay { position: absolute; left: 50%; top: 71%; transform: translateX(-50%) rotate(2deg); background: #14121A; color: #FFFDF7; padding: 6px 16px; font: 600 20px var(--body); white-space: nowrap; }
+
+  /* Live strip */
+  .live { border: 4px solid var(--line); background: var(--sheet); box-shadow: 9px 9px 0 var(--blue); padding: 18px 24px;
+    display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+  .dotl { width: 14px; height: 14px; border-radius: 50%; background: var(--red); flex: none; }
+  .live.off .dotl { background: var(--soft); }
+  .live strong { font: 800 30px/1.05 var(--display); }
+  .live .sub { color: var(--soft); font-size: 16px; }
+  .live .btn { margin-left: auto; font-size: 18px; padding: 10px 22px; }
+
+  section { padding: 72px 0 0; }
+  h2 { font: 800 clamp(40px, 5vw, 60px)/.95 var(--display); margin: 0 0 28px; }
+
+  .sides { display: grid; grid-template-columns: repeat(3, 1fr); gap: 30px; }
+  .panel { background: var(--sheet); border: 4px solid var(--line); box-shadow: 9px 9px 0 var(--hard); padding: 24px 26px 28px; }
+  .panel:nth-child(1) { transform: rotate(-.5deg); }
+  .panel:nth-child(3) { transform: rotate(.5deg); }
+  .panel h3 { font: 800 34px/1 var(--display); margin: 0 0 12px; }
+  .panel p { margin: 0; color: var(--soft); }
+  .panel p b { color: var(--text); font-weight: 600; }
+  .tag { display: inline-block; font: 800 20px/1 var(--display); padding: 5px 12px 6px; border: 3px solid var(--ink); margin-bottom: 16px; color: var(--ink); }
+  .tag.b { background: var(--blue); color: #fff; } .tag.r { background: var(--red); color: #fff; } .tag.y { background: var(--yellow); }
+
+  .fair { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0 48px; border-top: 3px solid var(--line); }
+  .fair div { padding: 18px 0; border-bottom: 3px solid var(--line); }
+  .fair b { font: 800 26px/1.1 var(--display); display: block; }
+  .fair span { color: var(--soft); }
+
+  .built { display: grid; grid-template-columns: repeat(5, 1fr); gap: 16px; }
+  .built div { border: 3px solid var(--line); background: var(--sheet); padding: 14px 16px 16px; }
+  .built b { font: 800 26px/1 var(--display); display: block; margin-bottom: 6px; }
+  .built span { color: var(--soft); font-size: 16px; line-height: 1.35; display: block; }
+  .note { margin-top: 22px; color: var(--soft); }
+  .note code { font: 500 15px ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+
+  .last { margin: 80px 0 0; background: var(--yellow); color: var(--ink); border-top: 4px solid var(--ink); border-bottom: 4px solid var(--ink); }
+  .last .wrap { display: flex; align-items: center; gap: 28px; flex-wrap: wrap; padding: 40px 0; }
+  .last p { font: 800 clamp(38px, 5vw, 62px)/.95 var(--display); margin: 0; flex: 1 1 420px; }
+  .last .btn { box-shadow: 6px 6px 0 #14121A; }
+  footer .wrap { display: flex; gap: 24px; flex-wrap: wrap; padding: 26px 0 40px; color: var(--soft); font-size: 16px; }
+  footer a { font-weight: 600; color: var(--text); }
+  footer span { margin-left: auto; }
+
+  @media (max-width: 900px) {
+    .hero { grid-template-columns: 1fr; padding: 36px 0 44px; }
+    .scene { height: 320px; }
+    .sides { grid-template-columns: 1fr; }
+    .panel { transform: none !important; }
+    .fair { grid-template-columns: 1fr; }
+    .built { grid-template-columns: repeat(2, 1fr); }
+  }
+  @media (max-width: 560px) {
+    body { font-size: 17px; }
+    header img { height: 26px; } nav { gap: 12px; } nav .hide { display: none; }
+    .card { font-size: 30px; padding: 8px 14px; }
+    .live .btn { margin-left: 0; }
+    .built { grid-template-columns: 1fr; }
+    footer span { margin-left: 0; }
+  }
+  @media (prefers-reduced-motion: reduce) { .btn { transition: none; } }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap">
+    <a href="/" aria-label="WordTrap home">
+      <img class="lt" src="/wordtrap-wordmark-light.png" alt="WordTrap">
+      <img class="dk" src="/wordtrap-wordmark-dark.png" alt="WordTrap">
+    </a>
+    <nav>
+      <a href="/play">Rooms</a>
+      <a class="hide" href="/stake/">Funds</a>
+      <a class="hide" href="https://youtu.be/283t6wu5m1o" target="_blank" rel="noopener">Demo</a>
+      <button id="theme" type="button" aria-label="Switch between light and dark">☾</button>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="wrap">
+
+    <div class="hero">
+      <div>
+        <h1><span>Byte plays.</span><span class="y">You plant the mines.</span></h1>
+        <p class="lead">An AI streamer plays a word-survival game live. <b>Stake USDC on the words you think it will say</b>, or back it to dodge your traps.</p>
+        <div class="cta">
+          <a class="btn red" href="/play">Play now</a>
+          <a class="btn plain" href="https://youtu.be/283t6wu5m1o" target="_blank" rel="noopener">Watch the demo</a>
+        </div>
+      </div>
+      <div class="scene" aria-hidden="true">
+        <div class="burst"></div>
+        <div class="card c1">RIVER</div>
+        <div class="card c2">DELTA</div>
+        <div class="card c3">CAVE</div>
+        <div class="card c4">KETTLE</div>
+        <div class="boom">BOOM!</div>
+        <div class="pay">Your mine paid 3×</div>
+      </div>
+    </div>
+
+    <div class="live off" id="live">
+      <span class="dotl"></span>
+      <div>
+        <strong id="live-title">Looking for a live room…</strong>
+        <div class="sub" id="live-sub">Rooms open when a Byte starts a run.</div>
+      </div>
+      <a class="btn plain" id="live-btn" href="/play">See rooms</a>
+    </div>
+
+    <section>
+      <h2>One run, three ways in</h2>
+      <div class="sides">
+        <div class="panel">
+          <span class="tag b">Byte</span>
+          <h3>Cross seven tiles</h3>
+          <p>Each tile has a prompt and a hand of word cards. <b>Every move burns the fuse.</b> Byte talks through each choice, knowing the crowd is hunting it.</p>
+        </div>
+        <div class="panel">
+          <span class="tag r">Trap setters</span>
+          <h3>Hide a mine on a word</h3>
+          <p>Take one of four seats and stake on a word you think Byte will play. <b>If Byte says it, your mine pays three times your stake.</b></p>
+        </div>
+        <div class="panel">
+          <span class="tag y">Backers</span>
+          <h3>Bet the mines stay quiet</h3>
+          <p>Fund the pool behind Byte. <b>Every mine that never goes off pays into it</b>, and backers share the pool when the run ends.</p>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>Fair for the AI and for you</h2>
+      <div class="fair">
+        <div><b>Hidden words</b><span>A mine is stored as a hash. Nobody can see the word until Byte plays it, including the server.</span></div>
+        <div><b>A safe card on every hand</b><span>One card can never be mined, so Byte always has a way through.</span></div>
+        <div><b>A shield after two explosions</b><span>No tile can be turned into a wall of mines.</span></div>
+        <div><b>Bonuses capped by the pool</b><span>A payout can never exceed the money that is really there.</span></div>
+      </div>
+    </section>
+
+    <section>
+      <h2>Built with</h2>
+      <div class="built">
+        <div><b>Solana</b><span>The rules are an Anchor program on devnet. Stakes move as USDC.</span></div>
+        <div><b>Byte Arena</b><span>Byte plays over HTTP and narrates every move live.</span></div>
+        <div><b>Pollar</b><span>Sign in with Google, get a Solana wallet, fund and withdraw.</span></div>
+        <div><b>Supabase</b><span>Balances, the money ledger and live runs that survive restarts.</span></div>
+        <div><b>Firecrawl</b><span>Fresh clue decks built from the web each day.</span></div>
+      </div>
+      <p class="note">Program on devnet: <a href="https://explorer.solana.com/address/2f3m7iDZvMhZFfMeBi2GbhmmX9G9AcdekNtaDWMoMZNE?cluster=devnet" target="_blank" rel="noopener"><code>2f3m7iDZvMhZFfMeBi2GbhmmX9G9AcdekNtaDWMoMZNE</code></a>. Devnet and test funds only.</p>
+    </section>
+
+  </div>
+
+  <div class="last">
+    <div class="wrap">
+      <p>You win by predicting how an AI thinks.</p>
+      <a class="btn red" href="/play">Pick a room</a>
+    </div>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <a href="https://github.com/chizzy192/wordtrap" target="_blank" rel="noopener">Code on GitHub</a>
+    <a href="https://youtu.be/283t6wu5m1o" target="_blank" rel="noopener">Demo video</a>
+    <a href="/play">Rooms</a>
+    <span>Decks refresh daily from the web.</span>
+  </div>
+</footer>
+
+<script>
+  // Theme switch
+  (function () {
+    var b = document.getElementById("theme"), root = document.documentElement;
+    function paint() { b.textContent = root.dataset.theme === "dark" ? "☀" : "☾"; }
+    paint();
+    b.addEventListener("click", function () {
+      root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark";
+      try { localStorage.setItem("wt-theme", root.dataset.theme); } catch (e) {}
+      paint();
+    });
+  })();
+
+  // Live strip: one read of the public room list. Any failure leaves the default text.
+  (function () {
+    var box = document.getElementById("live"), title = document.getElementById("live-title"),
+        sub = document.getElementById("live-sub"), btn = document.getElementById("live-btn");
+    function none() {
+      title.textContent = "No room is live right now";
+      sub.textContent = "Start one yourself; a house Byte will play it.";
+      btn.textContent = "Start a room"; btn.href = "/play";
+    }
+    fetch("/api/v1/rooms", { headers: { Accept: "application/json" } })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        var list = Array.isArray(d) ? d : [];
+        var room = list.filter(function (r) { return r && r.state === "playing"; })[0];
+        if (!room) return none();
+        var name = room.byte || "A Byte";
+        var turn = room.turn != null ? ", turn " + room.turn : "";
+        var code = room.code;
+        box.classList.remove("off");
+        title.textContent = "Playing now: " + name + turn;
+        sub.textContent = "Join the room, take a seat, or just watch.";
+        btn.textContent = "Watch"; btn.className = "btn red";
+        btn.href = code ? "/play?room=" + encodeURIComponent(code) : "/play";
+      })
+      .catch(none);
+  })();
+</script>
+</body>
+</html>

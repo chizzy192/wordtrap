@@ -385,6 +385,11 @@ export function createApp(o: AppOptions = {}): App {
     const p = url.pathname;
     try {
       if (req.method === "OPTIONS") { res.writeHead(204, CORS); return res.end(); }
+      // a browser asking for the site root gets the home page; every other client keeps the JSON index
+      if (p === "/" && req.method === "GET" && /text\/html/i.test(String(req.headers.accept ?? ""))) {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+        return res.end(await readFile(fileURLToPath(new URL("../../watch/home.html", import.meta.url))));
+      }
       if (p === "/") return json(res, 200, { name: "WordTrap", api: "see /api/v1/spec", spec: "/api/v1/spec", health: "/healthz", watch: "/watch/{runId}" });
       if (p === "/healthz") {
         // Pollar needs POLLAR_SECRET_KEY on the server at run time and VITE_POLLAR_PUBLISHABLE_KEY in the stake build at
