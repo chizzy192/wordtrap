@@ -17,7 +17,7 @@ import type { Chain } from "./chain/types.ts";
 import { Match, InvalidActionError, StaleTurnError, type MatchConfig } from "./match.ts";
 import { SimWallet } from "./wallet.ts";
 import type { BoardState } from "@wordtrap/shared";
-import { RunManager, type Run } from "./runs.ts";
+import { RunManager, activityOf, ABANDONED_MS, HOUSE_IDLE_MS, type Run } from "./runs.ts";
 import { handleRisk, requirement, simVerifier, facilitatorVerifier } from "./oracle.ts";
 import { startCrowd, crowdFromEnv, type CrowdOptions } from "./crowd.ts";
 import { decide } from "./driver.ts";
@@ -126,7 +126,7 @@ export interface AppOptions {
   runStore?: RunStore | null;
 }
 
-export interface App { server: Server; runs: RunManager; ledger: FiatLedger; pollar: PollarGateway; store: MoneyStore | null; players: MoneyStore; withdrawals: Withdrawals; port(): number; listen(port: number): Promise<number>; close(): Promise<void>; flush(): Promise<void>; startup(): Promise<{ refunds: { user: string; micro: number; ref: string }[]; migrated: { deposits: number; balances: number } | null; restored: string[] }> }
+export interface App { server: Server; runs: RunManager; ledger: FiatLedger; pollar: PollarGateway; store: MoneyStore | null; players: MoneyStore; withdrawals: Withdrawals; port(): number; listen(port: number): Promise<number>; close(): Promise<void>; flush(): Promise<void>; sweep(now?: number): Promise<string[]>; startup(): Promise<{ refunds: { user: string; micro: number; ref: string }[]; migrated: { deposits: number; balances: number } | null; restored: string[] }> }
 const LEDGER_DEFAULT = fileURLToPath(new URL("../../../data/fiat-ledger.json", import.meta.url));
 /** Whether apps/stake was built with VITE_POLLAR_PUBLISHABLE_KEY: its index.html carries <meta name="wt-pollar" content="configured|missing">. */
 async function stakeBuildPollar(): Promise<"configured" | "missing" | "not built"> {
@@ -220,12 +220,41 @@ export function createApp(o: AppOptions = {}): App {
   const houseStop = new AbortController();                      // app.close() stops every house Byte
   const houseResume: Run[] = [];                                // restored rooms the house Byte must pick up again
   /** The house Byte plays (or resumes) a run through this same API; the run is saved like any other. */
+  const houseStops = new Map<string, AbortController>();        // one house Byte can be stopped on its own
   function playHouse(run: Run) {
     houseRuns.add(run.id);
-    playRunOverHttp(`http://127.0.0.1:${port}`, { callsign: "House Byte", delayMs: houseDelayMs, existing: { runId: run.id, apiKey: run.key, state: run.match.snapshot() }, signal: houseStop.signal })
+    const own = new AbortController(); houseStops.set(run.id, own);
+    playRunOverHttp(`http://127.0.0.1:${port}`, { callsign: "House Byte", delayMs: houseDelayMs, existing: { runId: run.id, apiKey: run.key, state: run.match.snapshot() }, signal: AbortSignal.any([houseStop.signal, own.signal]) })
       .catch((e) => console.warn(`[rooms] house Byte stopped in ${run.id}:`, (e as Error).message))
-      .finally(() => houseRuns.delete(run.id));
+      .finally(() => { houseRuns.delete(run.id); houseStops.delete(run.id); });
   }
+  /** Close a run nobody is playing: the house Byte (if any) stops, the run ends as abandoned, and every open stake and
+   *  backing is refunded in full, once, through the refund path (kind refund, ref refund:<original ref>). */
+  async function closeRun(run: Run, why: string): Promise<boolean> {
+    houseStops.get(run.id)?.abort();
+    if (!(await runs.abandon(run))) return false;
+    let total = 0, n = 0;
+    for (const st of supa ? [supa, memStore] : [memStore]) {
+      try { for (const r of await refundOrphans(st, new Set(), new Set([run.id]))) { total += r.micro; n++; } }
+      catch (e) { console.warn(`[runs] refunds for abandoned ${run.id} will be retried at the next start (${st.kind}):`, (e as Error).message); }
+    }
+    console.log(`[runs] ${run.id} abandoned (${why}): ${n} stake${n === 1 ? "" : "s"} refunded, $${microToUsd(total)}`);
+    return true;
+  }
+  /** Every minute and at startup: a live run with no Byte action for 10 minutes is abandoned; a house room no person
+   *  has watched or sat in for 5 minutes is closed the same way. */
+  async function sweep(now = Date.now()): Promise<string[]> {
+    const closed: string[] = [];
+    for (const run of runs.all()) {
+      if (run.match.finished()) continue;
+      const why = activityOf(run, now) === "abandoned" ? `no action for ${Math.round((now - run.lastActionAt) / 60_000)} min`
+        : houseRuns.has(run.id) && now - run.lastHumanAt >= HOUSE_IDLE_MS ? "house room nobody watched for 5 min" : null;
+      if (why && (await closeRun(run, why))) closed.push(run.id);
+    }
+    return closed;
+  }
+  const sweeper = setInterval(() => { sweep().catch((e) => console.warn("[runs] sweep failed:", (e as Error).message)); }, 60_000);
+  sweeper.unref();
   const nameCache = new Map<string, string>();        // address -> display name, filled as profiles are read or written
   // Daily decks from the web (Firecrawl → validated tiles → Supabase or memory), refreshed lazily when a run starts.
   const firecrawl: FirecrawlLike | null = o.firecrawl === undefined ? (process.env.FIRECRAWL_API_KEY ? new FirecrawlClient(process.env.FIRECRAWL_API_KEY) : null) : o.firecrawl;
@@ -592,7 +621,12 @@ export function createApp(o: AppOptions = {}): App {
       }
       // ---- rooms and seats (server-enforced; the program knows nothing about seats) ----
       if (p === "/api/v1/rooms" && req.method === "GET") {
-        return json(res, 200, runs.listRooms().map((r) => { const s = r.match.snapshot(); return { runId: r.id, code: r.id, byte: s.callsign ?? "Byte", turn: s.turn, fuse: s.fuse, fuseTotal: s.fuseTotal, seats: r.room.view(null, {}).map((v) => v.kind), people: r.room.humans().length }; }));
+        // playing and stalled rooms (newest activity first), then the last few that really ended; abandoned and private rooms are never listed
+        const now = Date.now();
+        const row = (r: Run) => { const s = r.match.snapshot(); const state = activityOf(r, now); return { runId: r.id, code: r.id, byte: s.callsign ?? "Byte", turn: s.turn, fuse: s.fuse, fuseTotal: s.fuseTotal, seats: r.room.view(null, {}).map((v) => v.kind), people: r.room.humans().length, state, lastActionAt: r.lastActionAt, canSeat: state === "playing" && r.room.freeCount() > 0, s }; };
+        const live = runs.listRooms(now).map(row).map(({ s, ...x }) => x);
+        const ended = runs.recentEnded(now).map(row).map(({ s, ...x }, i) => ({ ...x, status: s.status, endedAt: runs.recentEnded(now)[i].finishedAt ?? null, result: s.status === "escaped" ? `Escaped, ${s.tiles.filter((t) => t.cleared).length} of ${s.tiles.length}` : `Dead on tile ${Math.min(s.tiles.length, s.position + 1)}` }));
+        return json(res, 200, [...live, ...ended]);
       }
       if (p === "/api/v1/rooms" && req.method === "POST") {
         const b = await readJson(req);
@@ -640,6 +674,7 @@ export function createApp(o: AppOptions = {}): App {
         if (ledger.backersOf(run.id)[user]) return json(res, 409, { error: BACKER_NO_SEAT });   // one side per run
         const had = run.room.seatOf(user);
         const seat = run.room.take(user, turn);                     // 409 with a clear sentence when all four are taken
+        run.lastHumanAt = Date.now();
         runs.touch(run);
         if (!had) runs.announce(run, { type: "seat", action: "take", seat: seat.no, address: user, turn, detail: `${runs.nameOf(user)} took seat ${seat.no}.` });
         return json(res, 200, { runId: run.id, seat: seat.no, token: seat.token, host: run.room.host === user, seats: run.room.view(user, Object.fromEntries(nameCache)), room: run.room.summary(user, Object.fromEntries(nameCache)) });
@@ -727,6 +762,7 @@ export function createApp(o: AppOptions = {}): App {
           // Mock only: on devnet `finalize` is an on-chain tx by the authority after the reveal deadline.
           if (!(chain instanceof MockChain)) return json(res, 400, { error: "settle is mock-only; finalize on-chain in solana mode" });
           if (!run.match.finished()) return json(res, 409, { error: "run still live" });
+          if (run.abandoned) return json(res, 409, { error: "This run was abandoned and every stake was refunded." });
           const already = ledger.settled(run.id);
           if (already) return json(res, 200, { runId: run.id, treasuryPayoutMicro: Object.values(already.paid).reduce((n, x) => n + x, 0), paid: already.paid, duplicate: true });
           // Same math as the program's finalize/claim_backer: treasury's pro-rata share of what is left in the vault.
@@ -803,6 +839,7 @@ export function createApp(o: AppOptions = {}): App {
         const run = runs.get(sp[1]);
         if (!run) return json(res, 404, { error: `unknown run ${sp[1]}` });
         if (sp[2] === "spectate") {
+          run.lastHumanAt = Date.now();   // someone is watching (the house Byte itself never reads this feed)
           const raw = url.searchParams.get("delay");
           const delay = raw === null || raw === "" || !Number.isFinite(Number(raw)) ? spectateDelay : Number(raw);
           const feed = runs.spectate(run, Number(url.searchParams.get("after") ?? 0), delay, url.searchParams.get("paced") === "1");
@@ -863,7 +900,9 @@ export function createApp(o: AppOptions = {}): App {
     const back = await runs.restoreAll();
     for (const r of back.restored) console.log(`[runs] restored ${r.id} (${r.match.finished() ? "finished" : `live, turn ${r.match.snapshot().turn}`}${houseResume.includes(r) ? ", house Byte" : ""})`);
     for (const s of back.skipped) console.warn(`[runs] ${s.runId} could not be restored: ${s.reason}`);
-    for (const r of houseResume.splice(0)) playHouse(r);
+    // the same activity rules for restored runs: one Byte left for 10 minutes or more is closed and refunded right now
+    for (const id of await sweep()) console.log(`[runs] ${id} was swept at startup`);
+    for (const r of houseResume.splice(0)) if (!r.match.finished()) playHouse(r);
     const refunds: { user: string; micro: number; ref: string }[] = [];
     // stakes are refunded only for runs that truly cannot come back: a restored run (live or finished) keeps them
     const live = new Set([...runs.all().filter((r) => !r.match.finished() || r.restored).map((r) => r.id)]);
@@ -875,10 +914,10 @@ export function createApp(o: AppOptions = {}): App {
   }
   const flush = async () => { try { await runs.flush(); } catch (e) { console.warn("[runs] flush failed:", (e as Error).message); } };
   return {
-    server, runs, ledger, pollar, store: supa, players, withdrawals, startup, flush,
+    server, runs, ledger, pollar, store: supa, players, withdrawals, startup, flush, sweep,
     port: () => port,
     listen: (want: number) => new Promise<number>((r) => server.listen(want, async () => { port = (server.address() as any).port; await startup(); r(port); })),
-    close: async () => { clearInterval(retry); houseStop.abort(); await flush(); return new Promise<void>((r) => server.close(() => r())); },
+    close: async () => { clearInterval(retry); clearInterval(sweeper); houseStop.abort(); await flush(); return new Promise<void>((r) => server.close(() => r())); },
   };
 }
 

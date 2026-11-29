@@ -30,6 +30,7 @@ export const DEFAULTS: MatchConfig = {
 const round6 = (n: number) => Math.round(n * 1e6) / 1e6;   // USDC has 6 decimals; keep float sums exact to the micro
 
 /** Byte sent a `turn` that is not the current one (duplicate / replayed request). HTTP 409. */
+export const ABANDONED_LINE = "Run abandoned. All stakes refunded.";
 export class StaleTurnError extends Error {
   readonly state: BoardState;
   constructor(msg: string, state: BoardState) { super(msg); this.name = "StaleTurnError"; this.state = state; }
@@ -240,6 +241,16 @@ export class Match extends EventEmitter {
     }
     await this.runHooks(this.turnHooks, this.snapshot(), "turn");
     this.sync();
+  }
+
+  /** The server closes a run Byte stopped playing: status "dead" with `abandoned: true`, so Byte's finish rule still holds and later calls answer this final state. */
+  async abandon(): Promise<boolean> {
+    if (this.finished() || this.busy) return false;
+    this.state.status = "dead"; this.state.abandoned = true;
+    this.sync();
+    try { await this.chain.endMatch(false); } catch (e) { console.error(`[match ${this.state.matchId}] endMatch on abandon failed:`, (e as Error).message); }
+    this.push({ type: "match_end", status: "dead", reason: ABANDONED_LINE });
+    return true;
   }
 
   private endStatus(): MatchStatus | null {

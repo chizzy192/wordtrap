@@ -13,9 +13,23 @@ import { RunSaver, RUN_KEEP_MS, type RunStore, type RunRow } from "./persist.ts"
 export interface SeqEvent { seq: number; t: number; e: FeedEvent }
 /** The board as it was right after event `seq` (seq 0 = before the first event). */
 export interface Snapshot { seq: number; t: number; state: BoardState }
-export interface Run { id: string; key: string; match: Match; chain: Chain; room: Room; events: SeqEvent[]; history: Snapshot[]; seq: number; startedAt: number; finishedAt?: number; restored?: boolean }
+export interface Run { id: string; key: string; match: Match; chain: Chain; room: Room; events: SeqEvent[]; history: Snapshot[]; seq: number; startedAt: number; finishedAt?: number; restored?: boolean;
+  /** When Byte's last accepted action landed (the start counts as the first). */
+  lastActionAt: number;
+  /** When a person last watched (a spectate poll) or sat in this room; house rooms nobody watches are closed. */
+  lastHumanAt: number;
+  /** Closed by the sweep because Byte stopped playing; every stake was refunded. */
+  abandoned?: boolean }
+/** What a room is doing: playing (Byte acted in the last 90 s), stalled (90 s to 10 min), abandoned (10 min and more), ended. */
+export type Activity = "playing" | "stalled" | "abandoned" | "ended";
+export const STALLED_MS = 90_000, ABANDONED_MS = 10 * 60_000, HOUSE_IDLE_MS = 5 * 60_000, ENDED_LIST_MS = 60 * 60_000, ENDED_LIST_MAX = 5;
+export function activityOf(run: Run, now = Date.now()): Activity {
+  if (run.match.finished()) return "ended";
+  const quiet = now - run.lastActionAt;
+  return quiet < STALLED_MS ? "playing" : quiet < ABANDONED_MS ? "stalled" : "abandoned";
+}
 /** One run as it is saved: the match, chain and room dumps, the feed, and whatever the server keeps beside the run (ledger slices, house flag). */
-export interface RunDump { id: string; key: string; startedAt: number; finishedAt?: number; seq: number; events: SeqEvent[]; history: Snapshot[]; match: MatchDump; chain: any; room: any; extra?: any }
+export interface RunDump { id: string; key: string; startedAt: number; finishedAt?: number; lastActionAt?: number; lastHumanAt?: number; abandoned?: boolean; seq: number; events: SeqEvent[]; history: Snapshot[]; match: MatchDump; chain: any; room: any; extra?: any }
 
 export const MAX_EVENTS = 200;
 /** Spectator delay: snapshots kept per run so GET /spectate?delay=N can serve the board as it was N seconds ago. */
@@ -61,7 +75,7 @@ export class RunManager {
   /** Save every dirty run now (SIGTERM, close). */
   async flush() { await this.saver?.flush(); }
   dump(run: Run): RunDump {
-    return { id: run.id, key: run.key, startedAt: run.startedAt, finishedAt: run.finishedAt, seq: run.seq, events: run.events, history: run.history, match: run.match.dump(), chain: (run.chain as any).dump?.() ?? { kind: run.chain.kind }, room: run.room.dump(), extra: this.o.extraDump?.(run) };
+    return { id: run.id, key: run.key, startedAt: run.startedAt, finishedAt: run.finishedAt, lastActionAt: run.lastActionAt, lastHumanAt: run.lastHumanAt, abandoned: run.abandoned, seq: run.seq, events: run.events, history: run.history, match: run.match.dump(), chain: (run.chain as any).dump?.() ?? { kind: run.chain.kind }, room: run.room.dump(), extra: this.o.extraDump?.(run) };
   }
   /** Feed listener: seat sweeps, the event log, snapshots for the delayed feed, the finish time, and the save. */
   private attach(run: Run) {
@@ -73,6 +87,7 @@ export class RunManager {
           queueMicrotask(() => this.announce(run, { type: "seat", action: "idle", seat: s.no, address: s.address, turn: e.turn + 1, detail: `${this.nameOf(s.address)}'s seat was freed after ${10} quiet turns.` }));
         }
       }
+      if (e.type === "action") run.lastActionAt = t;   // an accepted Byte action
       if (e.type === "match_end") run.finishedAt = t;
       if (e.type === "state") {
         // One snapshot per event seq (the last state after that event wins); this is what the delayed feed serves.
@@ -111,7 +126,9 @@ export class RunManager {
       matchId: d.id, chain, wallet: (this.o.makeWallet ?? (() => new SimWallet()))(), oracleUrl: this.o.oracleUrl(d.id),
       extraBackers: () => this.o.extraBackers?.(d.id) ?? 0, restore: d.match,
     });
-    const run: Run = { id: d.id, key: d.key, match, chain, room: Room.load(d.room, this.o.bots ?? false), events: d.events ?? [], history: d.history ?? [], seq: d.seq ?? 0, startedAt: d.startedAt, finishedAt: d.finishedAt, restored: true };
+    // runs saved before activity was tracked: the last action in the saved feed, else the start
+    const lastAction = d.lastActionAt ?? [...(d.events ?? [])].reverse().find((x) => x.e?.type === "action")?.t ?? d.startedAt;
+    const run: Run = { id: d.id, key: d.key, match, chain, room: Room.load(d.room, this.o.bots ?? false), events: d.events ?? [], history: d.history ?? [], seq: d.seq ?? 0, startedAt: d.startedAt, finishedAt: d.finishedAt, restored: true, lastActionAt: lastAction, lastHumanAt: d.lastHumanAt ?? lastAction, abandoned: !!d.abandoned || !!d.match?.state?.abandoned };
     this.attach(run);
     this.runs.set(d.id, run);
     this.o.extraLoad?.(run, d.extra);
@@ -136,7 +153,8 @@ export class RunManager {
       oracleUrl: this.o.oracleUrl(runId), cfg: this.o.cfg, seed, deck: picked?.tiles, deckMeta: picked?.meta,
       extraBackers: () => this.o.extraBackers?.(runId) ?? 0,
     });
-    const run: Run = { id: runId, key: apiKey, match, chain, room: new Room(this.o.bots ?? false), events: [], history: [], seq: 0, startedAt: Date.now() };
+    const t0 = Date.now();
+    const run: Run = { id: runId, key: apiKey, match, chain, room: new Room(this.o.bots ?? false), events: [], history: [], seq: 0, startedAt: t0, lastActionAt: t0, lastHumanAt: t0 };
     this.attach(run);
     this.runs.set(runId, run);
     this.o.onRun?.(run);
@@ -150,15 +168,30 @@ export class RunManager {
   /** Push a server-made event (seat changes) into the run's feed. */
   announce(run: Run, e: FeedEvent) { run.match.emit("feed", e); }
 
-  /** Live public rooms for the lobby, in quick-play order: most people first, then newest. */
   all(): Run[] { return [...this.runs.values()]; }
-  listRooms(): Run[] {
+  /** Public rooms for the lobby: playing and stalled ones, newest activity first. Abandoned and private rooms are never listed. */
+  listRooms(now = Date.now()): Run[] {
     return [...this.runs.values()]
-      .filter((r) => !r.match.finished() && !r.room.private)
-      .sort((a, b) => (b.room.humans().length - a.room.humans().length) || (b.startedAt - a.startedAt));
+      .filter((r) => !r.room.private && ["playing", "stalled"].includes(activityOf(r, now)))
+      .sort((a, b) => (b.lastActionAt - a.lastActionAt) || (b.startedAt - a.startedAt));
   }
-  /** Quick play: the first live public room with a free seat (and, with `ok`, one the player may still sit in). */
-  quickPick(ok: (r: Run) => boolean = () => true): Run | undefined { return this.listRooms().find((r) => r.room.freeCount() > 0 && ok(r)); }
+  /** The last few public runs that really ended (escaped or dead, not abandoned) in the past hour, newest first. */
+  recentEnded(now = Date.now()): Run[] {
+    return [...this.runs.values()]
+      .filter((r) => r.match.finished() && !r.abandoned && !r.room.private && now - (r.finishedAt ?? r.startedAt) <= ENDED_LIST_MS)
+      .sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0)).slice(0, ENDED_LIST_MAX);
+  }
+  /** Quick play only ever picks a playing room: one with a free seat (and, with `ok`, one the player may still sit in), most people first, then newest activity. */
+  quickPick(ok: (r: Run) => boolean = () => true, now = Date.now()): Run | undefined {
+    return this.listRooms(now).filter((r) => activityOf(r, now) === "playing" && r.room.freeCount() > 0 && ok(r))
+      .sort((a, b) => (b.room.humans().length - a.room.humans().length) || (b.lastActionAt - a.lastActionAt))[0];
+  }
+  /** Close a run Byte stopped playing. The caller refunds the stakes. False when it had already ended or an action is being applied. */
+  async abandon(run: Run): Promise<boolean> {
+    if (!(await run.match.abandon())) return false;
+    run.abandoned = true; this.touch(run);
+    return true;
+  }
 
   /** Constant-time key check against the `Authorization: Bearer …` header. */
   authorized(run: Run, authorization: string | undefined): boolean {

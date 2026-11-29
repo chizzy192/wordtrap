@@ -5,3 +5,4 @@ target/
 .env
 data/
 apps/stake/dist/
+apps/mobile-seeker/

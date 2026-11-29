@@ -139,9 +139,9 @@ test("6+7+8: quick play prefers the room with most people then the newest, skips
   const c = await startRun("Zed");
   await seat(base, b.runId, "guest-INROOMB1");                               // b has 1 person
   const list = await fetch(`${base}/api/v1/rooms`).then((r) => r.json());
-  assert.deepEqual(list.map((r: any) => r.byte), ["Mira", "Zed", "Oly"], "most people first, then newest");
-  assert.deepEqual(Object.keys(list[0]).sort(), ["byte", "code", "fuse", "fuseTotal", "people", "runId", "seats", "turn"]);
-  assert.deepEqual(list[0].seats, ["human", "open", "open", "open"]);
+  assert.deepEqual(list.map((r: any) => r.byte), ["Zed", "Mira", "Oly"], "newest activity first");
+  assert.deepEqual(Object.keys(list[0]).sort(), ["byte", "canSeat", "code", "fuse", "fuseTotal", "lastActionAt", "people", "runId", "seats", "state", "turn"]);
+  assert.deepEqual(list[1].seats, ["human", "open", "open", "open"]);
   const q = await fetch(`${base}/api/v1/rooms/quick`, { method: "POST", headers: hdr("guest-QUICK001"), body: "{}" }).then((r) => r.json());
   assert.equal(q.runId, b.runId); assert.equal(q.seat, 2); assert.match(q.token, /^[0-9a-f]{32}$/);
   // host of b makes it private: hidden from the list and from quick play

@@ -271,6 +271,17 @@ answerable for two hours after they ended, then leave memory. The orphaned-stake
 run and refunds only stakes whose run truly cannot come back (a run on a real cluster, or one older than two hours).
 Without Supabase, runs live in memory as before.
 
+**Which rooms are really playing.** Every run tracks `lastActionAt` (the last accepted Byte action; the start counts)
+and `lastHumanAt` (the last spectate poll or seat taken). `activityOf()` in `apps/server/src/runs.ts` gives `playing`
+(under 90 s), `stalled` (90 s to 10 min), `abandoned` (10 min and more) or `ended`. A sweep every minute and at
+startup (after the restore, so runs saved by older builds are judged by the last action in their saved feed) closes
+abandoned runs and house rooms nobody has watched for 5 minutes: `Match.abandon()` sets `status: "dead"` with
+`abandoned: true` (the Byte document's finish rule is untouched), the house Byte is stopped, and
+`refundOrphans(store, ∅, {runId})` refunds every open stake and backing in full, once, by ledger ref; `/settle`
+refuses an abandoned run so nothing is paid twice. `GET /api/v1/rooms` lists playing and stalled rooms by newest
+activity, then the last five real endings of the past hour; the lobby shows them as "Playing now", "Waiting for
+Byte" and "Just ended", and quick play only picks a playing room.
+
 **One side per run.** A viewer who backed Byte in a run can never take a seat in it, and a seated player can never
 back it (`BACKER_NO_SEAT`, `SEATED_NO_BACK` in `apps/server/src/main.ts`, enforced on `/runs/:id/seat`,
 `/runs/:id/back-fiat` and quick play). `GET /runs/:id/my-position` says which side the viewer is on and why the other

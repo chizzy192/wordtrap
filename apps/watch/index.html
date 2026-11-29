@@ -945,6 +945,7 @@ function render() {
     $("end").className = `show ${s.status}`;
     $("end").innerHTML = s.status === "escaped"
       ? `<span class="t">Byte escaped</span>Score ${s.score}. The people backing Byte split every mine that never went off.`
+      : s.abandoned ? `<span class="t">Run abandoned</span>Byte stopped playing. All stakes were refunded.`
       : `<span class="t">Byte detonated</span>Score ${s.score}. The mine setters cash out, and whatever is left goes to the backers.`;
   } else { $("end").className = ""; $("end").innerHTML = ""; }
   effects(prev, s);
@@ -995,7 +996,7 @@ function onEvent(e) {
     case "trap_planted": { const t = e.trap ?? {}; tick(`${mySecrets.has(t.id) ? "You" : playerName(t.setter)} armed a mine for ${fmt(t.stake)}.`, "mine"); break; }
     case "trap_fired": if (!e.trap) break; fired.add(e.trap.word); if (!pendingMulti) boom(e.trap.word, e.trap.setter || "a viewer", e.payout); tick(`${quoted(e.trap.word)} blew up. ${mySecrets.has(e.trap.id) ? "You take" : playerName(e.trap.setter) + " takes"} ${fmt(e.payout)} and Byte loses ${e.fuseBurn} fuse.`, "fire"); break;
     case "multi_boom": { if (!Array.isArray(e.setters)) break; multiBoom(e); tick(`${e.count} mines on ${quoted(e.word)} blew up. ${e.setters.map(playerName).join(" and ")} take ${fmt(e.payout)} and Byte loses ${e.fuseBurn} fuse.`, "fire"); break; }
-    case "match_end": tick(e.status === "escaped" ? `Byte escaped. Backers share the ${fmt(state?.poolNow ?? 0)} left in the pool.` : `Byte detonated. ${e.reason}.`, e.status === "escaped" ? "pay" : "fire"); break;
+    case "match_end": tick(e.status === "escaped" ? `Byte escaped. Backers share the ${fmt(state?.poolNow ?? 0)} left in the pool.` : /abandoned/i.test(String(e.reason)) ? String(e.reason) : `Byte detonated. ${e.reason}.`, e.status === "escaped" ? "pay" : "fire"); break;
   }
 }
 

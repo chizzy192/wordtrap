@@ -135,7 +135,7 @@ export async function bindWallet(store: MoneyStore, userId: string, wallet: stri
  * closes them) are refunded with kind 'refund', ref 'refund:<original ref>', so running this twice refunds once.
  * Returns the refunds made; the caller logs one line per refund with the amount.
  */
-export async function refundOrphans(store: MoneyStore, liveRunIds: Set<string> = new Set()): Promise<{ user: string; micro: number; ref: string }[]> {
+export async function refundOrphans(store: MoneyStore, liveRunIds: Set<string> = new Set(), only?: Set<string>): Promise<{ user: string; micro: number; ref: string }[]> {
   const rows = await store.stakeRows();
   const closed = new Set<string>();      // refs closed by a bounty / payout / settle / refund
   for (const r of rows) {
@@ -147,6 +147,7 @@ export async function refundOrphans(store: MoneyStore, liveRunIds: Set<string> =
   for (const r of rows) {
     if (r.kind !== "plant" && r.kind !== "back") continue;
     const [runId] = r.ref.split(":");
+    if (only && !only.has(runId)) continue;                 // an abandoned run: just its open stakes
     if (liveRunIds.has(runId) || closed.has(r.ref) || closed.has(`${runId}:*:${r.user}`)) continue;
     const micro = Math.abs(r.micro);
     await store.applyDelta(r.user, micro, "refund", `refund:${r.ref}`);

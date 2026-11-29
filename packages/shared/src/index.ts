@@ -105,6 +105,8 @@ export interface BoardState {
   /** Today's deck when the run plays one from the web: theme, where it came from, which day. Absent for the built-in deck. */
   deck?: { theme: string; sourceUrl: string; site: string; day: string };
   status: MatchStatus;
+  /** True when the server closed a run Byte stopped playing (status is then "dead" and every stake was refunded). Absent otherwise. */
+  abandoned?: boolean;
   turn: number;
   position: number;          // tile index Byte stands on
   tiles: { prompt: string; cleared: boolean; needed: number; played: string[] }[];

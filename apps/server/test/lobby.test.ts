@@ -45,6 +45,11 @@ test("lobby page: Start a room button, list states, copy link per room; copy hel
   const play = read("../../watch/play.html");
   assert.ok(play.includes('id="startRoom" type="button">Start a room</button>'), "Start a room button");
   assert.ok(play.includes('No rooms are live right now. A room opens when a Byte agent starts a run.'), "empty state");
+  // the list in three parts: playing (Join or Watch), stalled (greyed, Watch only), just ended (result, See result, no Join)
+  for (const s of ["<h2>Playing now</h2>", "<h2>Waiting for Byte</h2>", "<h2>Just ended</h2>", "No move for ${m} min", ">See result</a>", "No room is live right now.", 'data-start="1">Start a room</button>']) assert.ok(play.includes(s), s);
+  const stalledRow = play.slice(play.indexOf("const stalledRow"), play.indexOf("const endedRow")), endedRow = play.slice(play.indexOf("const endedRow"), play.indexOf('$("rooms").innerHTML ='));
+  assert.ok(stalledRow.includes(">Watch</a>") && !stalledRow.includes("Join") && !endedRow.includes("Join") && !endedRow.includes("data-code"), "no Join on stalled or ended rooms");
+  assert.ok(play.includes('rooms.find((x) => x.state === "playing" &&'), "the page's own quick-play fallback only picks a playing room");
   assert.ok(play.includes('<span class="empty err">${failed}</span>'), "error state in the list");
   assert.ok(play.includes('data-copy="${esc(r.code)}"') && play.includes('"Link copied"'), "copy link per room");
   assert.ok(play.includes("setInterval(loadRooms, 5000)") && play.includes("\nloadRooms();"), "list loads at once and refreshes");
